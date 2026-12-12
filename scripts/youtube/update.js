@@ -1,6 +1,5 @@
-const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const saveSnapshot = require('../save-snapshot.cjs');
 
 const DEFAULT_CHANNEL = 'UCnEHCrot2HkySxMTmDPhZyg';
 const DEFAULT_OUTPUT = path.resolve(__dirname, '../../youtube');
@@ -113,16 +112,10 @@ async function fetchSnapshot(apiKey, channelId = DEFAULT_CHANNEL, request = fetc
 }
 
 async function writeSnapshot(snapshot, directory = DEFAULT_OUTPUT) {
-  await fs.mkdir(directory, { recursive: true });
-  for (const name of ['data', 'metadata']) {
-    const temp = path.join(directory, '.tmp-' + randomUUID());
-    try {
-      await fs.writeFile(temp, JSON.stringify(snapshot[name], null, 2), { flag: 'wx' });
-      await fs.rename(temp, path.join(directory, name + '.json'));
-    } finally {
-      await fs.rm(temp, { force: true });
-    }
+  if (snapshot.data.lastUpdated !== snapshot.metadata.lastFetched) {
+    throw new Error('Snapshot and metadata dates differ');
   }
+  await saveSnapshot(directory, 'data.json', snapshot.data, snapshot.metadata);
 }
 
 if (require.main === module) {

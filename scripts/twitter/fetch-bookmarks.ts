@@ -1,9 +1,14 @@
 import { TwitterApi, type TweetV2, type UserV2 } from 'twitter-api-v2';
-import { promises as fs } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import dotenv from 'dotenv';
 import { getAccessToken } from './refresh-token.js';
-import { envPath, isMain, root, writeAtomic } from './token-store.js';
+import { envPath, isMain, root } from './token-store.js';
+
+// Resolve from the project root both in source and under dist/.
+const saveSnapshot: (
+  directory: string, filename: 'bookmarks.json', data: object, metadata: object
+) => Promise<void> = createRequire(import.meta.url)(join(root, 'scripts', 'save-snapshot.cjs'));
 
 export function formatBookmarks(tweets: TweetV2[], users: UserV2[]) {
   const authors = new Map(users.map(user => [user.id, user]));
@@ -23,23 +28,10 @@ export function formatBookmarks(tweets: TweetV2[], users: UserV2[]) {
 }
 
 export async function saveBookmarks(bookmarks: ReturnType<typeof formatBookmarks>, directory: string) {
-  await fs.mkdir(directory, { recursive: true });
-  const path = join(directory, 'bookmarks.json');
-  const previous = await fs.readFile(path, 'utf8').catch((err: NodeJS.ErrnoException) => {
-    if (err.code === 'ENOENT') return null;
-    throw err;
-  });
-  if (previous !== null) {
-    const backups = join(directory, 'backups');
-    await fs.mkdir(backups, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    await writeAtomic(join(backups, `bookmarks-${stamp}.json`), previous);
-  }
   const last_updated = new Date().toISOString();
-  await writeAtomic(path, JSON.stringify({ bookmarks, last_updated }, null, 2));
-  await writeAtomic(join(directory, 'metadata.json'), JSON.stringify({
+  await saveSnapshot(directory, 'bookmarks.json', { bookmarks, last_updated }, {
     last_updated, bookmark_count: bookmarks.length,
-  }, null, 2));
+  });
 }
 
 export async function fetchBookmarks() {

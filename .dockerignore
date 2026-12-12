@@ -1,6 +1,7 @@
 **
 !Dockerfile.test
 !scripts/
+!scripts/save-snapshot.cjs
 !scripts/twitter/
 !scripts/twitter/package*.json
 !scripts/twitter/tsconfig.json

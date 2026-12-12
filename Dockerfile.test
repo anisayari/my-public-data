@@ -2,5 +2,6 @@ FROM node:24-alpine
 WORKDIR /app/scripts/twitter
 COPY scripts/twitter/package*.json ./
 RUN npm ci --ignore-scripts
+COPY scripts/save-snapshot.cjs /app/scripts/
 COPY scripts/twitter/*.ts scripts/twitter/tsconfig.json ./
 CMD ["npm", "test"]

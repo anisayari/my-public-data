@@ -27,3 +27,33 @@ test('snapshot and metadata share a timestamp and the previous file is backed up
   assert.deepEqual(snapshot.bookmarks, []);
   assert.deepEqual(metadata, { last_updated: snapshot.last_updated, bookmark_count: 0 });
 });
+
+test('bookmark backups are private and metadata errors preserve both files', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'bookmarks-pair-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const data = join(dir, 'bookmarks.json');
+  const metadata = join(dir, 'metadata.json');
+  await fs.writeFile(data, 'previous content');
+  await fs.writeFile(metadata, 'previous metadata');
+  const rename = fs.rename;
+  const incomplete = t.mock.method(fs, 'rename', async (
+    source: Parameters<typeof rename>[0], target: Parameters<typeof rename>[1]
+  ) => {
+    if (target === metadata) throw new Error('test interruption');
+    return rename(source, target);
+  });
+  await assert.rejects(saveBookmarks([], dir), /interruption/);
+  assert.equal(await fs.readFile(data, 'utf8'), 'previous content');
+  assert.equal(await fs.readFile(metadata, 'utf8'), 'previous metadata');
+  incomplete.mock.restore();
+  await saveBookmarks([], dir);
+  const backups = join(dir, 'backups');
+  const names = await fs.readdir(backups);
+  assert.equal(names.length, 2);
+  for (const name of names) {
+    const file = join(backups, name);
+    assert.equal(await fs.readFile(file, 'utf8'), 'previous content');
+    if (process.platform !== 'win32') assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  }
+  assert.equal(JSON.parse(await fs.readFile(metadata, 'utf8')).bookmark_count, 0);
+});

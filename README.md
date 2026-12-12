@@ -18,6 +18,23 @@ npm test --prefix scripts/youtube
 The tests use temporary directories, synthetic data and mocked HTTP responses.
 The Twitter test image also runs without an environment file or a data mount.
 
+## Recover an interrupted export
+
+Each exporter stages both JSON files under a private `.tmp-snapshot/` directory
+inside its output folder. Another writer in the same folder must wait and retry.
+If the metadata replacement fails, the exporter restores the previous data
+file when possible. The two filenames still change in separate steps. Read
+both only after a successful run. Check `lastUpdated` against `lastFetched`
+for YouTube, or `last_updated` in both files for bookmarks.
+
+A process crash or an independent edit during rollback can leave
+`.tmp-snapshot/` in place. Stop other writers first. Make a private copy of
+the output and staging folders before inspecting them. If timestamps differ,
+recover the matching previous data from `previous-data.json` or
+`previous-bookmarks.json` in staging, or a known good backup. Keep unrelated
+edits separately. Only move staging aside once the files are reconciled.
+Never commit that folder or any backups. Retry after checking local storage.
+
 ## Twitter bookmarks
 
 Copy `.env.example` to `.env` at the repository root. Set

@@ -68,3 +68,79 @@ test('zero or unknown duration is not a short video', () => {
     assert.equal(row.isShort, short);
   }
 });
+
+const sample = stamp => ({
+  data: { lastUpdated: stamp, totalVideos: 0, videos: [] },
+  metadata: { lastFetched: stamp },
+});
+
+test('metadata publication failure restores the old pair or removes a first data file', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'yt-pair-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const data = join(dir, 'data.json');
+  const metadata = join(dir, 'metadata.json');
+  const rename = fs.rename;
+  const failSecond = t.mock.method(fs, 'rename', async (source, target) => {
+    if (target === metadata) throw new Error('test interruption');
+    return rename(source, target);
+  });
+
+  await assert.rejects(writeSnapshot(sample('first'), dir), /interruption/);
+  assert.deepEqual(await fs.readdir(dir), []);
+  await fs.writeFile(data, 'original data');
+  await fs.writeFile(metadata, 'original metadata');
+  await assert.rejects(writeSnapshot(sample('second'), dir), /interruption/);
+  assert.equal(await fs.readFile(data, 'utf8'), 'original data');
+  assert.equal(await fs.readFile(metadata, 'utf8'), 'original metadata');
+
+  failSecond.mock.restore();
+  await writeSnapshot(sample('retry'), dir);
+  assert.equal(JSON.parse(await fs.readFile(data, 'utf8')).lastUpdated, 'retry');
+  assert.equal(JSON.parse(await fs.readFile(metadata, 'utf8')).lastFetched, 'retry');
+  assert.deepEqual((await fs.readdir(dir)).sort(), ['data.json', 'metadata.json']);
+});
+
+test('an independent edit during rollback is preserved alongside recovery files', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'yt-edit-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const data = join(dir, 'data.json');
+  const metadata = join(dir, 'metadata.json');
+  await writeSnapshot(sample('previous'), dir);
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', async (source, target) => {
+    if (target === metadata) {
+      await fs.writeFile(data, 'independent edit');
+      throw new Error('test interruption');
+    }
+    return rename(source, target);
+  });
+  await assert.rejects(writeSnapshot(sample('next'), dir), /Review .tmp-snapshot/);
+  await assert.rejects(writeSnapshot(sample('another'), dir), { code: 'EEXIST' });
+  assert.equal(await fs.readFile(data, 'utf8'), 'independent edit');
+  assert.equal(JSON.parse(await fs.readFile(metadata, 'utf8')).lastFetched, 'previous');
+  const backup = join(dir, '.tmp-snapshot', 'previous-data.json');
+  assert.equal(JSON.parse(await fs.readFile(backup, 'utf8')).lastUpdated, 'previous');
+});
+
+test('competing writers cannot publish a mixed snapshot', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'yt-race-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const results = await Promise.allSettled(Array.from(
+    { length: 12 }, (_, i) => writeSnapshot(sample(String(i)), dir),
+  ));
+  assert.ok(results.some(result => result.status === 'fulfilled'));
+  for (const result of results) {
+    if (result.status === 'rejected') assert.equal(result.reason.code, 'EEXIST');
+  }
+  const data = JSON.parse(await fs.readFile(join(dir, 'data.json'), 'utf8'));
+  const info = JSON.parse(await fs.readFile(join(dir, 'metadata.json'), 'utf8'));
+  assert.equal(data.lastUpdated, info.lastFetched);
+
+  const mismatch = sample('old');
+  mismatch.metadata.lastFetched = 'new';
+  await assert.rejects(writeSnapshot(mismatch, dir), /dates differ/);
+  const cyclic = sample('broken');
+  cyclic.metadata.loop = cyclic;
+  await assert.rejects(writeSnapshot(cyclic, dir), TypeError);
+  assert.deepEqual(JSON.parse(await fs.readFile(join(dir, 'data.json'), 'utf8')), data);
+});
