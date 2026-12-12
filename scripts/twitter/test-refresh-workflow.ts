@@ -1,100 +1,45 @@
-import { promises as fs } from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import axios from 'axios';
-import dotenv from 'dotenv';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parse } from 'dotenv';
+import { pkceChallenge, storeToken } from './token-store.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+test('S256 challenge matches the public RFC 7636 test vector', () => {
+  const challenge = pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk');
+  assert.equal(challenge, 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
+});
 
-// Load environment variables
-dotenv.config({ path: path.join(__dirname, '../../.env') });
+test('local rotation inserts missing entries and removes stale duplicates', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'twitter-local-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = join(dir, '.env');
+  await fs.writeFile(file, '# note\r\nANOTHER_TWITTER_REFRESH_TOKEN=keep\r\n');
+  await storeToken('mock-1', 300, file, {});
+  await fs.appendFile(file, 'export TWITTER_REFRESH_TOKEN = obsolete\r\n');
+  await storeToken('mock-$&-2=', 600, file, {});
+  const raw = await fs.readFile(file, 'utf8');
+  assert.equal(parse(raw).TWITTER_REFRESH_TOKEN, 'mock-$&-2=');
+  assert.equal(parse(raw).ANOTHER_TWITTER_REFRESH_TOKEN, 'keep');
+  assert.ok(raw.startsWith('# note\r\n'));
+  assert.ok(!raw.includes('obsolete'));
+  assert.equal(raw.match(/^TWITTER_REFRESH_TOKEN=/gm)?.length, 1);
+  assert.ok(Date.parse(parse(raw).TWITTER_TOKEN_EXPIRES_AT) > Date.now());
+  if (process.platform !== 'win32') assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+});
 
-async function testRefreshWorkflow() {
-  try {
-    const clientId = process.env.TWITTER_CLIENT_ID;
-    const clientSecret = process.env.TWITTER_CLIENT_SECRET;
-    const refreshToken = process.env.TWITTER_REFRESH_TOKEN;
-
-    if (!clientId || !clientSecret || !refreshToken) {
-      console.error('\n=== Missing Environment Variables ===');
-      console.error('TWITTER_CLIENT_ID:', !!clientId);
-      console.error('TWITTER_CLIENT_SECRET:', !!clientSecret);
-      console.error('TWITTER_REFRESH_TOKEN:', !!refreshToken);
-      throw new Error('Missing required environment variables');
-    }
-
-    console.log('\n=== Current Token Info ===');
-    console.log('Current refresh token:', refreshToken.slice(0, 10) + '...');
-    
-    console.log('\n=== Requesting New Tokens ===');
-    const response = await axios.post(
-      'https://api.twitter.com/2/oauth2/token',
-      new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken,
-        client_id: clientId,
-      }).toString(),
-      {
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Authorization': `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
-        },
-      }
-    );
-
-    const newRefreshToken = response.data.refresh_token;
-    const expiresIn = response.data.expires_in;
-    const expirationTime = new Date(Date.now() + expiresIn * 1000);
-
-    console.log('\n=== New Token Info ===');
-    console.log('New refresh token:', newRefreshToken.slice(0, 10) + '...');
-    console.log('Expires in:', expiresIn, 'seconds');
-    console.log('Expiration time:', expirationTime.toLocaleString());
-
-    // Update .env file
-    const envPath = path.join(__dirname, '../../.env');
-    console.log('\n=== Updating .env file ===');
-    console.log('ENV path:', envPath);
-    
-    let envContent = await fs.readFile(envPath, 'utf-8');
-    
-    envContent = envContent.replace(
-      /TWITTER_REFRESH_TOKEN=.*/,
-      `TWITTER_REFRESH_TOKEN=${newRefreshToken}`
-    );
-    
-    if (envContent.includes('TWITTER_TOKEN_EXPIRES_AT=')) {
-      envContent = envContent.replace(
-        /TWITTER_TOKEN_EXPIRES_AT=.*/,
-        `TWITTER_TOKEN_EXPIRES_AT=${expirationTime.toISOString()}`
-      );
-    } else {
-      envContent += `\nTWITTER_TOKEN_EXPIRES_AT=${expirationTime.toISOString()}`;
-    }
-
-    await fs.writeFile(envPath, envContent);
-    console.log('\n✅ Successfully updated .env file');
-    
-  } catch (error) {
-    console.error('\n=== Error Details ===');
-    if (axios.isAxiosError(error) && error.response) {
-      console.error('Status:', error.response.status);
-      console.error('Data:', error.response.data);
-      console.error('Headers:', error.response.headers);
-    } else {
-      console.error('Error:', error);
-    }
-    throw error;
-  }
-}
-
-// Run if called directly
-if (import.meta.url === `file://${process.argv[1]}`) {
-  testRefreshWorkflow().catch((error) => {
-    console.error('Test failed:', error);
-    process.exit(1);
-  });
-}
-
-export { testRefreshWorkflow }; 
+test('CI passes the private file path without exporting the credential', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'twitter-ci-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const env = { GITHUB_ACTIONS: 'true', RUNNER_TEMP: dir, GITHUB_ENV: join(dir, 'runner') };
+  const path = join(dir, '.env');
+  await storeToken('mock-token', 300, path, env);
+  await assert.rejects(storeToken('bad\nKEY=other', 300, path, env));
+  await assert.rejects(storeToken('mock-token', -1, path, env));
+  await assert.rejects(fs.access(path));
+  const exports = await fs.readFile(env.GITHUB_ENV, 'utf8');
+  assert.ok(!exports.includes('mock-token'));
+  const privateFile = parse(exports).NEW_REFRESH_TOKEN_FILE;
+  assert.equal(await fs.readFile(privateFile, 'utf8'), 'mock-token');
+});

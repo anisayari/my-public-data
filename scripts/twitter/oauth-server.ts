@@ -1,177 +1,65 @@
-import { Client, auth } from 'twitter-api-sdk';
-import express, { Request, Response } from 'express';
+import express from 'express';
 import dotenv from 'dotenv';
-import { promises as fs } from 'fs';
-import path from 'path';
-import crypto from 'crypto';
-import { fileURLToPath } from 'url';
+import { randomBytes } from 'node:crypto';
+import { envPath, pkceChallenge, storeToken } from './token-store.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+dotenv.config({ path: envPath });
+const id = process.env.TWITTER_CLIENT_ID;
+const secret = process.env.TWITTER_CLIENT_SECRET;
+if (!id || !secret) throw new Error('Configure TWITTER_CLIENT_ID and TWITTER_CLIENT_SECRET first');
 
-dotenv.config({ path: path.join(__dirname, '../../.env') });
+const redirect = 'http://127.0.0.1:3000/callback';
+const verifier = randomBytes(32).toString('base64url');
+const state = randomBytes(32).toString('base64url');
+const url = new URL('https://twitter.com/i/oauth2/authorize');
+url.search = new URLSearchParams({
+  response_type: 'code',
+  client_id: id,
+  redirect_uri: redirect,
+  scope: 'tweet.read users.read bookmark.read offline.access',
+  state,
+  code_challenge: pkceChallenge(verifier),
+  code_challenge_method: 'S256',
+}).toString();
 
 const app = express();
-const port = 3000;
-
-const clientId = process.env.TWITTER_CLIENT_ID!;
-const clientSecret = process.env.TWITTER_CLIENT_SECRET!;
-
-// Store code verifier globally so it's accessible in the callback
-let CODE_VERIFIER: string;
-let STATE: string;
-
-interface TokenResponse {
-  token_type: string;
-  expires_in: number;
-  access_token: string;
-  scope: string;
-  refresh_token: string;
-}
-
-async function updateEnvFile(tokens: TokenResponse) {
-  const envPath = path.join(__dirname, '../../.env');
-  let envContent = await fs.readFile(envPath, 'utf-8');
-
-  // Update refresh token
-  envContent = envContent.replace(
-    /TWITTER_REFRESH_TOKEN=.*/,
-    `TWITTER_REFRESH_TOKEN=${tokens.refresh_token}`
-  );
-
-  // Add expiration timestamp
-  const expirationTime = new Date(Date.now() + tokens.expires_in * 1000).toISOString();
-  if (envContent.includes('TWITTER_TOKEN_EXPIRES_AT=')) {
-    envContent = envContent.replace(
-      /TWITTER_TOKEN_EXPIRES_AT=.*/,
-      `TWITTER_TOKEN_EXPIRES_AT=${expirationTime}`
-    );
-  } else {
-    envContent += `\nTWITTER_TOKEN_EXPIRES_AT=${expirationTime}`;
+let used = false;
+app.get('/callback', async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  const code = req.query.code;
+  if (used || req.query.state !== state || typeof code !== 'string' || !code) {
+    res.status(400).send('Invalid or expired callback.');
+    return;
   }
-
-  await fs.writeFile(envPath, envContent);
-  console.log('✅ Updated .env file with refresh token and expiration');
-}
-
-// Initialize the auth process
-function initializeAuth() {
-  // Generate PKCE code verifier
-  CODE_VERIFIER = crypto.randomBytes(32).toString('base64url');
-  
-  // Generate state for CSRF protection
-  STATE = crypto.randomBytes(32).toString('base64url');
-  
-  // Generate code challenge from verifier
-  const CODE_CHALLENGE = CODE_VERIFIER; // For plain method, challenge is same as verifier
-
-  // Initialize Twitter OAuth 2.0 client
-  const authClient = new auth.OAuth2User({
-    client_id: clientId,
-    client_secret: clientSecret,
-    callback: `http://127.0.0.1:${port}/callback`,
-    scopes: ["tweet.read", "users.read", "bookmark.read", "offline.access"],
-  });
-
-  // Construct the authorization URL
-  const authUrl = new URL('https://twitter.com/i/oauth2/authorize');
-  authUrl.searchParams.append('response_type', 'code');
-  authUrl.searchParams.append('client_id', clientId);
-  authUrl.searchParams.append('redirect_uri', `http://127.0.0.1:${port}/callback`);
-  authUrl.searchParams.append('scope', 'tweet.read users.read bookmark.read offline.access');
-  authUrl.searchParams.append('state', STATE);
-  authUrl.searchParams.append('code_challenge', CODE_CHALLENGE);
-  authUrl.searchParams.append('code_challenge_method', 'plain');
-
-  return { authUrl: authUrl.toString(), authClient };
-}
-
-// Initialize auth and get URLs
-const { authUrl, authClient } = initializeAuth();
-const client = new Client(authClient);
-
-app.get('/callback', async (req: Request, res: Response) => {
+  used = true;
   try {
-    const { state, code } = req.query as { state?: string; code?: string };
-    
-    if (!state || !code) {
-      throw new Error('Missing state or code');
-    }
-
-    if (state !== STATE) {
-      throw new Error('State mismatch. Possible CSRF attack.');
-    }
-
-    console.log('\n🔐 Authorization Code:', code);
-    console.log('🔑 Code Verifier:', CODE_VERIFIER);
-
-    // Exchange code for tokens using fetch
-    const tokenResponse = await fetch('https://api.twitter.com/2/oauth2/token', {
+    const response = await fetch('https://api.twitter.com/2/oauth2/token', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Authorization': `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
-      },
+      headers: { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}` },
       body: new URLSearchParams({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: `http://127.0.0.1:${port}/callback`,
-        code_verifier: CODE_VERIFIER,
-      }).toString(),
+        grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier,
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
     });
-
-    const tokenData = await tokenResponse.json() as TokenResponse;
-    
-    if (!tokenResponse.ok) {
-      throw new Error(`Token request failed: ${JSON.stringify(tokenData)}`);
-    }
-
-    await updateEnvFile(tokenData);
-    console.log('🔄 Refresh Token:', tokenData.refresh_token.slice(0, 10) + '...');
-    console.log('⏰ Token expires in:', tokenData.expires_in, 'seconds');
-
-    // Create new client with the access token
-    const newClient = new Client(tokenData.access_token);
-    const userResponse = await newClient.users.findMyUser();
-    const username = userResponse.data?.username;
-    
-    if (username) {
-      console.log('✅ Successfully authenticated as:', username);
-    }
-    
-    res.send(`
-      <h1>Authentication Successful!</h1>
-      <p>Access Token: ${tokenData.access_token.slice(0, 10)}...</p>
-      <p>Refresh Token: ${tokenData.refresh_token.slice(0, 10)}...</p>
-      <p>Token Type: ${tokenData.token_type}</p>
-      <p>Expires In: ${tokenData.expires_in} seconds</p>
-      <p>Expiration Time: ${new Date(Date.now() + tokenData.expires_in * 1000).toLocaleString()}</p>
-      <p>Scope: ${tokenData.scope}</p>
-      <p>You can close this window now.</p>
-    `);
-    
-    setTimeout(() => {
-      server.close();
-      console.log('\n🎉 Authentication complete! You can now run your scripts.');
-      process.exit(0);
-    }, 1000);
-    
-  } catch (error) {
-    console.error('Error during authentication:', error);
-    res.status(500).send('Authentication failed. Please try again.');
-    process.exit(1);
+    if (!response.ok) throw new Error('OAuth exchange failed');
+    const data = await response.json() as { refresh_token: string; expires_in: number };
+    await storeToken(data.refresh_token, data.expires_in);
+    res.send('Authentication complete. You can close this window.');
+  } catch {
+    res.status(502).send('Authentication failed. Retry from the terminal.');
+    process.exitCode = 1;
+  } finally {
+    server.close();
   }
 });
 
-let server = app.listen(port, '127.0.0.1', () => {
-  console.log('\n🔑 Starting Twitter OAuth flow...');
-  console.log('\n📋 Please copy and paste this URL into your browser:\n');
-  console.log('\x1b[36m%s\x1b[0m', authUrl);
-  console.log('\n⏳ Waiting for authentication callback...\n');
+const server = app.listen(3000, '127.0.0.1', () => {
+  console.log('Open the following one-time authorization URL in your browser:');
+  console.log(url.toString());
 });
-
-// Handle server shutdown
-process.on('SIGINT', () => {
-  server.close();
-  process.exit();
-}); 
+server.on('error', () => {
+  console.error('Cannot start OAuth listener on 127.0.0.1:3000.');
+  process.exitCode = 1;
+});
+process.on('SIGINT', () => server.close());

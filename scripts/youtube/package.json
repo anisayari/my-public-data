@@ -2,7 +2,9 @@
   "name": "youtube-data-updater",
   "version": "1.0.0",
   "private": true,
-  "dependencies": {
-    "axios": "^1.6.7"
+  "engines": { "node": ">=20.6" },
+  "scripts": {
+    "test": "node --test update.test.js",
+    "update": "node update.js"
   }
-} 
+}

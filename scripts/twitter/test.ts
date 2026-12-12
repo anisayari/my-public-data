@@ -1,23 +1,29 @@
-import { config } from 'dotenv';
-import path from 'path';
-import { fetchBookmarks } from './fetch-bookmarks';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { formatBookmarks, saveBookmarks } from './fetch-bookmarks.js';
 
-// Load environment variables from the root .env file
-config({ path: path.join(__dirname, '..', '..', '.env') });
+test('bookmarks retain their order even when some authors are unavailable', () => {
+  const posts = formatBookmarks([
+    { id: '1', text: 'first', author_id: 'a', edit_history_tweet_ids: ['1'] },
+    { id: '2', text: 'second', author_id: 'b', edit_history_tweet_ids: ['2'] },
+  ], [{ id: 'b', name: 'Example', username: 'test' }]);
+  assert.deepEqual(posts.map(post => post.author_username), [undefined, 'test']);
+});
 
-async function test() {
-  try {
-    console.log('Testing Twitter bookmarks fetch...');
-    console.log('Using credentials:');
-    console.log('API Key:', process.env.TWITTER_API_KEY?.slice(0, 5) + '...');
-    console.log('Access Token:', process.env.TWITTER_ACCESS_TOKEN?.slice(0, 5) + '...');
-    
-    await fetchBookmarks();
-    console.log('Test completed successfully!');
-  } catch (error) {
-    console.error('Test failed:', error);
-    process.exit(1);
-  }
-}
-
-test(); 
+test('snapshot and metadata share a timestamp and the previous file is backed up', async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'bookmarks-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'bookmarks.json');
+  await fs.writeFile(path, 'old');
+  await saveBookmarks([], dir);
+  const backups = join(dir, 'backups');
+  const [backup] = await fs.readdir(backups);
+  assert.equal(await fs.readFile(join(backups, backup), 'utf8'), 'old');
+  const snapshot = JSON.parse(await fs.readFile(path, 'utf8'));
+  const metadata = JSON.parse(await fs.readFile(join(dir, 'metadata.json'), 'utf8'));
+  assert.deepEqual(snapshot.bookmarks, []);
+  assert.deepEqual(metadata, { last_updated: snapshot.last_updated, bookmark_count: 0 });
+});

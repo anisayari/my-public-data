@@ -1,0 +1,7 @@
+**
+!Dockerfile.test
+!scripts/
+!scripts/twitter/
+!scripts/twitter/package*.json
+!scripts/twitter/tsconfig.json
+!scripts/twitter/*.ts

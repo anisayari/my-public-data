@@ -4,3 +4,6 @@ node_modules
 .env* 
 *.log
 backups/
+!.env.example
+**/.tmp-*
+scripts/twitter/dist/

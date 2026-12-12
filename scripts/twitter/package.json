@@ -4,24 +4,21 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "fetch": "node --loader ts-node/esm fetch-bookmarks.ts",
-    "test": "node --loader ts-node/esm test.ts",
-    "auth": "node --loader ts-node/esm oauth-server.ts",
-    "test-refresh": "node --loader ts-node/esm test-refresh-workflow.ts"
+    "build": "tsc",
+    "test": "npm run build && node --test dist/test.js dist/test-refresh-workflow.js",
+    "fetch": "npm run build && node dist/fetch-bookmarks.js",
+    "refresh": "npm run build && node dist/refresh-token.js",
+    "auth": "npm run build && node dist/oauth-server.js",
+    "test-refresh": "npm run build && node dist/test-refresh-workflow.js"
   },
   "dependencies": {
-    "@octokit/rest": "^21.0.2",
-    "axios": "^1.6.2",
     "dotenv": "^16.0.3",
     "express": "^4.18.2",
-    "tweetsodium": "^0.0.6",
-    "twitter-api-sdk": "^1.2.1",
     "twitter-api-v2": "^1.15.1"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^20.17.9",
-    "ts-node": "^10.9.2",
     "typescript": "^5.7.2"
   }
 }
